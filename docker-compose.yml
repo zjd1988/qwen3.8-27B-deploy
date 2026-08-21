@@ -1,0 +1,92 @@
+# ==============================================================================
+# Qwen3.8-27B-UD-Q4_K_XL — Docker + GPU 部署编排
+#
+# 用法:
+#   cd deploy
+#   docker compose up -d --build        # 首次构建并启动
+#   docker compose logs -f              # 查看日志
+#   curl http://<host>:8080/health      # 健康检查
+#   bash scripts/smoke-test.sh          # 冒烟测试（一次推理请求）
+#
+# 常用环境变量覆盖:
+#   GPU_ID=0|1       选卡（默认 0）
+#   PORT=8080        对外端口
+#   MODELS_DIR=路径   模型权重目录（默认 ../models，即仓库上一级下的 models/）
+# ==============================================================================
+
+services:
+  qwen-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        LLAMA_CPP_COMMIT: 70aff25250075bf23b533c207b55168a4f926350   # llama.cpp commit（Dockerfile 中 git fetch 取回）
+    image: qwen3.8-27b-llamacpp:latest
+    container_name: qwen-server
+    restart: unless-stopped
+
+    # GPU 访问（与 docker run --gpus 等效；nvidia runtime 无需额外注册）
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${GPU_ID:-0}"]
+              capabilities: [gpu]
+
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=${GPU_ID:-0}
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+
+    # 模型权重只读挂载（不打包进镜像），镜像内路径 /models
+    volumes:
+      - "${MODELS_DIR:-../models}:/models:ro"
+
+    ports:
+      - "${PORT:-8080}:8080"
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+    command:
+      - llama-server
+      - --model
+      - /models/Qwen3.8-27B-UD-Q4_K_XL.gguf
+      - --mmproj
+      - /models/mmproj-F16.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --alias
+      - Qwen3.8-27B,Qwen3.8-27B-UD-Q4KXL
+      - --jinja
+      - --tools
+      - all
+      - --metrics
+      - --parallel
+      - "1"
+      - --flash-attn
+      - "on"
+      - --fit
+      - "on"
+      - --fit-target
+      - "768"
+      - -b
+      - "2048"
+      - -ub
+      - "256"
+      - --cache-type-k
+      - q4_0
+      - --cache-type-v
+      - q4_0
+      - --load-mode
+      - none
+      - --spec-type
+      - draft-mtp
+      - --spec-draft-n-max
+      - "5"
