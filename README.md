@@ -13,7 +13,7 @@
 | 多模态 | `models/mmproj-F16.gguf`（927 MiB，视觉投影器，**默认启用**） |
 | 推理引擎 | llama.cpp `70aff2525`（= `70aff25250075bf23b533c207b55168a4f926350`，master，2026-08-20），CUDA 编译（默认多架构 sm_70/75/80/86/89/90，`CUDA_ARCHS` 可覆盖） |
 | 部署方式 | **Docker + GPU**（nvidia-container-toolkit 直通，两张 RTX 3090 选一） |
-| 投机解码 | 原生 MTP（`--spec-type draft-mtp`），无需额外下载草稿头 |
+| 投机解码 | 原生 MTP（`--spec-type draft-mtp`），无需额外下载草稿头；DFlash 2 实测负收益（§9.1） |
 | 服务接口 | OpenAI 兼容 API `http://<host>:8080/v1`，Prometheus `/metrics` |
 | 代码位置 | `Dockerfile`、`docker-compose.yml`、`scripts/`（仓库根目录） |
 
@@ -47,7 +47,7 @@
 ### 2.2 结论二：吞吐的上限是内存带宽，不是算力
 
 - 每次前向要读 15.75 GiB 权重，**解码是内存带宽受限**。
-- L4 300 GB/s 上限 → 该仓库实测 33–38 tok/s；RTX 3090 有 **936 GB/s（3.12×）** → 单纯按带宽外推可到 ~100 tok/s（**上限估算**，实测见 §7：约 42 tok/s，内核受计算/延迟与投机草稿开销约束，未到带宽极限）。
+- L4 300 GB/s 上限 → 该仓库实测 33–38 tok/s；RTX 3090 有 **936 GB/s（3.12×）** → 单纯按带宽外推可到 ~100 tok/s（**上限估算**，实测与原因见 §7：约 42 tok/s）。
 - 这就是为什么本部署选择 GPU 直通而不是沿用 CPU 方案：CPU 路径的 ~2 tok/s 是 DDR4 带宽的硬天花板，GPU 实测约 42 tok/s，提升约 **19×**。
 
 ### 2.3 结论三：两个仓库的做法各有所长，本部署分别借鉴
@@ -59,7 +59,7 @@
 | gguf-deploy | OpenAI 兼容接口、`q4_0` KV、简单可复现的部署 | compose / 脚本 |
 | gguf-deploy | 自愈看门狗思想 | compose `restart: unless-stopped` + `healthcheck` |
 
-**本部署与两仓库的关键差异**：一是用 **Docker** 而不是 systemd（容器化、可复现、与其它用户任务隔离）；二是按 **CUDA 多架构**编译（`CUDA_ARCHS` 可覆盖，默认覆盖 V100/A100/3090/L4/H100 等常见卡）；三是默认用**原生 MTP**（无需下载草稿头），DFlash 2 优化作为可选进阶路径见 §9。
+**本部署与两仓库的关键差异**：一是用 **Docker** 而不是 systemd（容器化、可复现、与其它用户任务隔离）；二是按 **CUDA 多架构**编译（`CUDA_ARCHS` 可覆盖，默认覆盖 V100/A100/3090/L4/H100 等常见卡）；三是默认用**原生 MTP**（无需下载草稿头），DFlash 2 已按 L4 仓库配置实测验证（见 §9.1），在本机 3090 上负收益故不采用。
 
 ---
 
@@ -108,10 +108,11 @@ qwen3.8-27B-deploy/             # ← 本目录就是可发布的 GitHub 部署�
 
 ```bash
 # 在仓库根目录执行；构建上下文 = 本目录；Dockerfile 构建时自动 git fetch llama.cpp commit
-# 注意：LLAMA_CPP_COMMIT 必须用完整 40 位 SHA（缩写会报 "couldn't find remote ref"）
+# 注意：LLAMA_CPP_COMMIT 必须用完整 40 位 SHA（缩写会报 "couldn't find remote ref"）；
+#       CUDA_ARCHS 的分号必须加引号（否则 bash 会拆成多条命令，docker build 直接报错）
 docker build -f Dockerfile \
   --build-arg LLAMA_CPP_COMMIT=70aff25250075bf23b533c207b55168a4f926350 \
-  --build-arg CUDA_ARCHS=70;75;80;86;89;90 \
+  --build-arg "CUDA_ARCHS=70;75;80;86;89;90" \
   -t qwen3.8-27b-llamacpp:latest .
 # 或直接走 start.sh --build（CUDA_ARCHS 默认同上）
 ```
@@ -123,7 +124,7 @@ docker build -f Dockerfile \
 3. **CUDA 架构** `-DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}"`（默认 `70;75;80;86;89;90`）：容器内没有可见 GPU，`-arch=native` 探测不到，必须显式指定。多架构默认让同一镜像可在 V100/T4/A100/3090/L4/H100 等常见卡上运行；只在单一型号 GPU 上部署时，可用 `CUDA_ARCHS=86`（或 80/89/90 等）缩小编译范围加速构建，例如 `CUDA_ARCHS=86 bash scripts/start.sh --build`。
 4. **只编译 server**：`-DLLAMA_BUILD_SERVER=ON`。注意不能把 `-DLLAMA_BUILD_EXAMPLES=OFF`（/tools）一起关——`llama-server` 目标挂在 examples 门下，关掉后 `cmake --build --target llama-server` 会报 `No rule to make target`。只关 tests 即可。
 5. **Flash Attention 支持量化 KV**：`-DGGML_CUDA_FA_ALL_QUANTS=ON`（配合 `q4_0` KV）。
-6. **驱动 stub 链接**：构建期容器内没有 GPU，`libggml-cuda.so` 链接 `CUDA::cuda_driver` 后记录 `DT_NEEDED libcuda.so.1`，下游链 `llama-server` 时 ld 找不到它（报 `undefined reference to cuMem*`）。需在 stubs 目录补 `libcuda.so.1` 符号链接，并通过 `-DCMAKE_{EXE,SHARED}_LINKER_FLAGS="-Wl,-rpath-link,/usr/local/cuda/lib64/stubs"` 让 ld 解析该传递依赖（`-L` 对 shared lib 的 DT_NEEDED 无效）。运行时由 nvidia-container-toolkit 挂载宿主真实驱动，stub 不参与。
+6. **驱动 stub 链接**：构建期容器内无 GPU，链接 `llama-server` 时 `libcuda.so.1` 找不到（报 `undefined reference to cuMem*`）；在 CUDA stubs 目录补该符号链接，并加 `-DCMAKE_{EXE,SHARED}_LINKER_FLAGS="-Wl,-rpath-link,/usr/local/cuda/lib64/stubs"` 即可。运行时由 nvidia-container-toolkit 挂载宿主真实驱动，stub 不参与。
 7. **模型不打进镜像**：权重不进入构建上下文，通过 `volumes: ${MODELS_DIR:-../models}:/models:ro` 在运行时只读挂载。
 8. 编译耗时约 10–20 分钟（`CMAKE_BUILD_PARALLEL_LEVEL=16`）。
 
@@ -253,21 +254,78 @@ curl -s http://127.0.0.1:8080/props     # 当前槽位/上下文配置
 
 ## 9. 进阶优化（可选）
 
-### 9.1 DFlash 2 块扩散草稿头（对齐 L4 仓库最佳配置）
+### 9.1 DFlash 2 块扩散草稿头（实测验证：能加载，但 3090 上负收益，不采用）
 
-L4 仓库最终采用 DFlash 2 草稿模型（`Q4_K_M`，约 1.14 GiB），在 L4 上比原生 MTP 再快 ~15%，且草稿头 KV 不随目标上下文增长。
-本部署未默认启用，因为它需要额外下载（HF：`incoai/Qwen3.8-27B-DFlash2-GGUF`），且需确认该草稿头与 llama.cpp 版本兼容。
+L4 仓库最终采用 DFlash 2 草稿模型（`Q4_K_M`，约 1.14 GiB），在其 L4 卡上比原生 MTP 快 ~15%（35.99 vs 31.30 tok/s，GSM8K 上 accepted length 5.57）。
+本部署按相同配置实测验证（2026-08-21，RTX 3090），结论：**能正常加载，但吞吐反而低于 MTP，故不切换**。以下记录完整构建与测试过程，供复现。
+
+#### (1) 为什么 master 加载失败，需要 PR #27342
+
+DFlash 2 的 GGUF 有 81 个 tensor，而 llama.cpp master（本部署 `70aff2525`）的 `dflash.cpp` 只创建 58 个（未实现 DFlash2 专属的 conv/selector 张量），加载即报错：
+
+```
+done_getting_tensors: wrong number of tensors; expected 81, got 58
+```
+
+DFlash2 支持在**未合入的 PR #27342**（头 commit `5ecbe1a`，标题 "support DFlash2"），L4 仓库正是构建该 PR 分支；其 `dflash.cpp` 恰好补上缺失的 23 个张量，与文件对齐。
+
+> **补丁无关性**：L4 的两个补丁（`0001-mmvq-runtime-crossover`、`0002-adaptive-draft-depth`）是 L4 卡专属的内核性能调优，与加载无关；失败纯粹是 master 缺 PR #27342 的 DFlash2 张量支持。
+
+#### (2) 构建 DFlash2 镜像（独立 tag，不影响现有 MTP 镜像）
+
+现有 Dockerfile 已支持任意 commit SHA（`LLAMA_CPP_COMMIT` build-arg），直接以 PR #27342 头构建即可：
 
 ```bash
-# 1) 下载草稿头到 models/
-curl -L -o models/dflash2.gguf \
-  https://huggingface.co/incoai/Qwen3.8-27B-DFlash2-GGUF/resolve/main/Qwen3.8-27B-DFlash2-Q4_K_M.gguf
-
-# 2) compose command 中替换投机解码相关参数：
-#   --spec-type draft-dflash \
-#   --spec-draft-model /models/dflash2.gguf --spec-draft-ngl 99 \
-#   --spec-draft-n-max 7 --spec-draft-n-min 1 --spec-draft-p-min 0.0
+# 完整 40 位 SHA；CUDA_ARCHS 保持默认多架构（注意分号需引号包裹）
+docker build -f Dockerfile \
+  --build-arg "LLAMA_CPP_COMMIT=5ecbe1ac17ec0484c5b44af0bd580cdc9c428ed4" \
+  --build-arg "CUDA_ARCHS=70;75;80;86;89;90" \
+  -t qwen3.8-27b-llamacpp:dflash .
 ```
+
+编译约 10–60 分钟（取决于 `CUDA_ARCHS`）。编译出的 `llama-server` 同时保留 master 上的全部功能（MTP、多模态、`--fit`、量化 KV 等），仅投机类型多了 `draft-dflash`。
+
+#### (3) 在 GPU 1 上验证加载 + 测速
+
+草稿头：`models/Qwen3.8-27B-DFlash2-Q4_K_M.gguf`（1.14 GB）。
+与 L4 所用 `incoai/Qwen3.8-27B-DFlash2-GGUF` 为同一文件（sha256 一致 `18a380ef…0594`）。
+HF 直连不通时可用镜像站：`https://hf-mirror.com/incoai/Qwen3.8-27B-DFlash2-GGUF/resolve/main/Qwen3.8-27B-DFlash2-Q4_K_M.gguf`。
+
+```bash
+docker run -d --name dflash-test --gpus "device=1" \
+  -v "${MODELS_DIR}:/models:ro" -p 18080:8080 \
+  qwen3.8-27b-llamacpp:dflash \
+  llama-server --model /models/Qwen3.8-27B-UD-Q4_K_XL.gguf \
+  --mmproj /models/mmproj-F16.gguf --host 0.0.0.0 --port 8080 \
+  --jinja --tools all --metrics --parallel 1 --flash-attn on \
+  --fit on --fit-target 768 -b 2048 -ub 256 \
+  --cache-type-k q4_0 --cache-type-v q4_0 --load-mode none \
+  --spec-type draft-dflash --spec-draft-model /models/Qwen3.8-27B-DFlash2-Q4_K_M.gguf \
+  --spec-draft-ngl 99 --spec-draft-n-max 7 --spec-draft-n-min 1 --spec-draft-p-min 0.0
+```
+
+加载成功标志（日志）：
+
+```
+loading draft model '/models/Qwen3.8-27B-DFlash2-Q4_K_M.gguf'
+adding speculative implementation 'draft-dflash'
+- n_max=7, n_min=1, p_min=0.00
+- block_size=8, mask_token_id=248070, n_extract=5
+```
+
+#### (4) 实测结果（同一张 RTX 3090，受控 A/B）
+
+| 配置 | 解码吞吐 | 投机 acceptance（接受 draft token / 轮） |
+| --- | --- | --- |
+| **MTP**（当前生产配置） | **50.4 tok/s** | 1.72 |
+| DFlash 2（PR #27342，n-max 7） | 37.5 tok/s | 1.60 |
+
+- 对比方法：同一英文 prompt、关闭思考、temp 0、max_tokens 300，两台服务各自独立跑（吞吐为控制变量后的对比，与 §7 含思考的真实负载绝对值不同，**比值才有意义**）。
+- 中文常规 prompt（含思考）下 DFlash 2 同样更慢：29.9 vs 38–40 tok/s。
+- **为什么慢**：两者 acceptance 几乎相同（1.6 vs 1.7），DFlash 2 的**整块前向（7 token）+ 8 宽验证**开销大于其收益。
+- **为什么 L4 赢、3090 输**：L4 带宽受限（300 GB/s）目标解码慢，且基准含 GSM8K 型短 prompt（accepted length 可达 5+），高 acceptance 才能覆盖草稿开销；3090 带宽高（936 GB/s）MTP 已够快，DFlash 2 变成净负（同 L4 自述 EAGLE3「acceptance 可接受却比 MTP 慢」的现象）。
+
+**结论：当前 RTX 3090 部署保持 MTP，不切换 DFlash 2。** 若未来使用低带宽 GPU、或主要跑短结构化 prompt，可再用 `qwen3.8-27b-llamacpp:dflash` 镜像重估。
 
 ### 9.2 其它可调项
 
@@ -288,7 +346,7 @@ curl -L -o models/dflash2.gguf \
 | 容器起不来 / `could not select device driver` | 确认 `nvidia-container-toolkit` 已装、`docker run --rm --gpus all ubuntu nvidia-smi` 可过 |
 | `/health` 超时 | `docker compose logs`：首次要读 17.5 GiB，耐心等加载完成 |
 | `CUDA error: out of memory` | 调大 `--fit-target`（如 1792）缩小上下文、或调小 `-ub`；关 ECC 无意义（3090 默认关） |
-| 模型不被识别 | 确认 llama.cpp 版本够新（需含 `qwen35` 架构，≥ PR #27342 之后） |
+| 模型不被识别 | 主模型需 llama.cpp 支持 `qwen35` 架构（master 即可）；DFlash 2 草稿报 `expected 81, got 58` 需 PR #27342（见 §9.1） |
 | 端口冲突 | `PORT=8000 docker compose up -d` 换端口 |
 | 显存不够 | 去掉 `--mmproj`；或换更大 `--fit-target` 缩小上下文 |
 
