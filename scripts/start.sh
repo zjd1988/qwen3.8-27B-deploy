@@ -3,23 +3,24 @@
 # Qwen3.8-27B-UD-Q4_K_XL — 一键启动脚本
 #
 # 用法（在仓库任意目录执行均可）:
-#   bash deploy/scripts/start.sh                     # 用已有镜像启动（无镜像则自动构建）
-#   bash deploy/scripts/start.sh --build             # 强制重新构建镜像后启动
-#   bash deploy/scripts/start.sh --gpu 1             # 使用 GPU 1（默认 0）
-#   bash deploy/scripts/start.sh --port 9000         # 对外端口（默认 8080）
-#   bash deploy/scripts/start.sh --smoke             # 启动完成后自动跑一次冒烟测试
+#   bash scripts/start.sh                            # 用已有镜像启动（无镜像则自动构建）
+#   bash scripts/start.sh --build                    # 强制重新构建镜像后启动
+#   bash scripts/start.sh --gpu 1                    # 使用 GPU 1（默认 0）
+#   bash scripts/start.sh --port 9000                # 对外端口（默认 8080）
+#   bash scripts/start.sh --smoke                    # 启动完成后自动跑一次冒烟测试
 #
 # 环境变量覆盖（与命令行等价）:
-#   GPU_ID=1 PORT=9000 MODELS_DIR=/path/models bash deploy/scripts/start.sh
+#   GPU_ID=1 PORT=9000 MODELS_DIR=/path/models CUDA_ARCHS=86 bash scripts/start.sh
 # ==============================================================================
 set -euo pipefail
 
-# ---- 定位部署仓库根目录（deploy/，脚本可放在 scripts/ 下任意位置运行） ----
+# ---- 定位部署仓库根目录（脚本可放在 scripts/ 下任意位置运行） ----
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 IMAGE="qwen3.8-27b-llamacpp:latest"
 LLAMA_CPP_COMMIT="70aff25250075bf23b533c207b55168a4f926350"
+CUDA_ARCHS="${CUDA_ARCHS:-70;75;80;86;89;90}"   # 默认多架构；单卡环境可覆盖如 86 以加速构建
 
 GPU_ID="${GPU_ID:-0}"
 PORT="${PORT:-8080}"
@@ -41,9 +42,10 @@ done
 
 # ---- 1. 构建镜像（--build 强制，或镜像缺失时自动构建） ----
 if [[ "$DO_BUILD" -eq 1 ]] || ! docker image inspect "${IMAGE}" >/dev/null 2>&1; then
-  echo "==> 构建镜像 ${IMAGE}（CUDA 编译约 10–20 分钟）..."
+  echo "==> 构建镜像 ${IMAGE}（CUDA 编译约 10–60 分钟，取决于 CUDA_ARCHS=${CUDA_ARCHS}）..."
   docker build -f "${REPO_ROOT}/Dockerfile" \
     --build-arg LLAMA_CPP_COMMIT="${LLAMA_CPP_COMMIT}" \
+    --build-arg CUDA_ARCHS="${CUDA_ARCHS}" \
     -t "${IMAGE}" "${REPO_ROOT}"
 else
   echo "==> 使用已有镜像 ${IMAGE}"
@@ -52,7 +54,7 @@ fi
 # ---- 2. 启动服务 ----
 echo "==> 启动服务 (GPU ${GPU_ID}, 端口 ${PORT}, models=${MODELS_DIR})..."
 cd "${REPO_ROOT}"
-GPU_ID="${GPU_ID}" PORT="${PORT}" MODELS_DIR="${MODELS_DIR}" docker compose up -d
+GPU_ID="${GPU_ID}" PORT="${PORT}" MODELS_DIR="${MODELS_DIR}" CUDA_ARCHS="${CUDA_ARCHS}" docker compose up -d
 
 # ---- 3. 等待健康（首次加载 17.5 GiB 模型，最多等 300s） ----
 echo -n "==> 等待服务就绪 http://127.0.0.1:${PORT}/health "
@@ -92,5 +94,5 @@ fi
 
 echo
 echo "✔ 启动完成. OpenAI 兼容接口: http://127.0.0.1:${PORT}/v1"
-echo "  冒烟: bash deploy/scripts/smoke-test.sh http://127.0.0.1:${PORT}"
-echo "  压测: bash deploy/scripts/bench.sh http://127.0.0.1:${PORT} 300"
+echo "  冒烟: bash scripts/smoke-test.sh http://127.0.0.1:${PORT}"
+echo "  压测: bash scripts/bench.sh http://127.0.0.1:${PORT} 300"

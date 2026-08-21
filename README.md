@@ -1,7 +1,7 @@
 # Qwen3.8-27B-UD-Q4_K_XL — Docker + GPU 部署文档
 
 > 本文档综合分析参考仓库 **`Qwen3.8-27B-UD-Q4_K_XL-L4`**（GPU 优化）与 **`qwen3.8-gguf-deploy`**（CPU 企业套件），
-> 并在本机（2× RTX 3090）上实现了「Docker + GPU」的部署方案。本目录 `deploy/` 即独立可发布的 GitHub 部署仓库（自包含，Dockerfile 构建时自动拉取 llama.cpp）。
+> 并在本机（2× RTX 3090）上实现了「Docker + GPU」的部署方案。本目录即独立可发布的 GitHub 部署仓库（自包含，Dockerfile 构建时自动拉取 llama.cpp）。
 
 ---
 
@@ -11,11 +11,11 @@
 | --- | --- |
 | 模型 | `models/Qwen3.8-27B-UD-Q4_K_XL.gguf`（17.5 GiB，Unsloth Dynamic v3.0） |
 | 多模态 | `models/mmproj-F16.gguf`（927 MiB，视觉投影器，**默认启用**） |
-| 推理引擎 | llama.cpp `70aff2525`（= `70aff25250075bf23b533c207b55168a4f926350`，master，2026-08-20），CUDA 编译（sm_86） |
+| 推理引擎 | llama.cpp `70aff2525`（= `70aff25250075bf23b533c207b55168a4f926350`，master，2026-08-20），CUDA 编译（默认多架构 sm_70/75/80/86/89/90，`CUDA_ARCHS` 可覆盖） |
 | 部署方式 | **Docker + GPU**（nvidia-container-toolkit 直通，两张 RTX 3090 选一） |
 | 投机解码 | 原生 MTP（`--spec-type draft-mtp`），无需额外下载草稿头 |
 | 服务接口 | OpenAI 兼容 API `http://<host>:8080/v1`，Prometheus `/metrics` |
-| 代码位置 | `Dockerfile`、`docker-compose.yml`、`scripts/`（本仓库即 `deploy/` 目录） |
+| 代码位置 | `Dockerfile`、`docker-compose.yml`、`scripts/`（仓库根目录） |
 
 **一句话**：用最近版 llama.cpp 的 CUDA 构建，在容器里全量把模型放进 24 GB 显存，以 3090 的 936 GB/s 内存带宽获得远高于 CPU 方案的推理吞吐，并保留多模态、投机解码与 OpenAI 兼容接口。
 
@@ -59,7 +59,7 @@
 | gguf-deploy | OpenAI 兼容接口、`q4_0` KV、简单可复现的部署 | compose / 脚本 |
 | gguf-deploy | 自愈看门狗思想 | compose `restart: unless-stopped` + `healthcheck` |
 
-**本部署与两仓库的关键差异**：一是用 **Docker** 而不是 systemd（容器化、可复现、与其它用户任务隔离）；二是显式面向 **RTX 3090（sm_86）**；三是默认用**原生 MTP**（无需下载草稿头），DFlash 2 优化作为可选进阶路径见 §9。
+**本部署与两仓库的关键差异**：一是用 **Docker** 而不是 systemd（容器化、可复现、与其它用户任务隔离）；二是按 **CUDA 多架构**编译（`CUDA_ARCHS` 可覆盖，默认覆盖 V100/A100/3090/L4/H100 等常见卡）；三是默认用**原生 MTP**（无需下载草稿头），DFlash 2 优化作为可选进阶路径见 §9。
 
 ---
 
@@ -82,17 +82,17 @@
 
 ## 4. 目录结构
 
-`deploy/` 即 GitHub 仓库根目录，自包含、可复现（Dockerfile 构建时从 GitHub 拉取 llama.cpp）。
+`qwen3.8-27B-deploy/` 即 GitHub 仓库根目录，自包含、可复现（Dockerfile 构建时从 GitHub 拉取 llama.cpp）。
 
 ```
-deploy/                         # ← 本目录就是可发布的 GitHub 部署仓库
-├── Dockerfile                  # CUDA(sm_86) llama-server 镜像（构建时 git fetch llama.cpp）
+qwen3.8-27B-deploy/             # ← 本目录就是可发布的 GitHub 部署仓库
+├── Dockerfile                  # CUDA(多架构) llama-server 镜像（构建时 git fetch llama.cpp）
 ├── docker-compose.yml          # 编排：GPU、挂载、端口、healthcheck、启动命令
 ├── scripts/
 │   ├── start.sh                # 一键启动（构建→启动→等健康→状态汇总）
 │   ├── smoke-test.sh           # 一次推理冒烟测试
 │   └── bench.sh                # 流式吞吐测试
-├── DEPLOYMENT.md               # 本文档
+├── README.md                   # 本文档
 ├── .dockerignore               # 构建上下文排除
 └── .gitignore                  # 提交排除（models/、llama.cpp/、构建产物等）
 
@@ -107,21 +107,20 @@ deploy/                         # ← 本目录就是可发布的 GitHub 部署�
 ## 5. 构建镜像
 
 ```bash
-cd deploy
-
-# 构建上下文 = 仓库根目录；Dockerfile 构建时自动 git fetch llama.cpp commit
+# 在仓库根目录执行；构建上下文 = 本目录；Dockerfile 构建时自动 git fetch llama.cpp commit
 # 注意：LLAMA_CPP_COMMIT 必须用完整 40 位 SHA（缩写会报 "couldn't find remote ref"）
 docker build -f Dockerfile \
   --build-arg LLAMA_CPP_COMMIT=70aff25250075bf23b533c207b55168a4f926350 \
+  --build-arg CUDA_ARCHS=70;75;80;86;89;90 \
   -t qwen3.8-27b-llamacpp:latest .
-# 或直接走 start.sh --build
+# 或直接走 start.sh --build（CUDA_ARCHS 默认同上）
 ```
 
 构建要点（详见 `Dockerfile` 注释）：
 
 1. **源码自包含**：Dockerfile 在构建阶段 `git init + git fetch --depth 1` 拉取固定 commit 的 llama.cpp（无需本地源码、无子模块）。任何人 clone 本仓库即可构建；构建期需能访问 GitHub。
 2. **基础镜像** `nvidia/cuda:12.6.3-cudnn-devel-ubuntu24.04`：本地已有，`FROM` 时不触发拉取。
-3. **CUDA 架构** `-DCMAKE_CUDA_ARCHITECTURES=86`：容器内没有可见 GPU，`-arch=native` 探测不到，必须显式指定 3090 的 sm_86。
+3. **CUDA 架构** `-DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}"`（默认 `70;75;80;86;89;90`）：容器内没有可见 GPU，`-arch=native` 探测不到，必须显式指定。多架构默认让同一镜像可在 V100/T4/A100/3090/L4/H100 等常见卡上运行；只在单一型号 GPU 上部署时，可用 `CUDA_ARCHS=86`（或 80/89/90 等）缩小编译范围加速构建，例如 `CUDA_ARCHS=86 bash scripts/start.sh --build`。
 4. **只编译 server**：`-DLLAMA_BUILD_SERVER=ON`。注意不能把 `-DLLAMA_BUILD_EXAMPLES=OFF`（/tools）一起关——`llama-server` 目标挂在 examples 门下，关掉后 `cmake --build --target llama-server` 会报 `No rule to make target`。只关 tests 即可。
 5. **Flash Attention 支持量化 KV**：`-DGGML_CUDA_FA_ALL_QUANTS=ON`（配合 `q4_0` KV）。
 6. **驱动 stub 链接**：构建期容器内没有 GPU，`libggml-cuda.so` 链接 `CUDA::cuda_driver` 后记录 `DT_NEEDED libcuda.so.1`，下游链 `llama-server` 时 ld 找不到它（报 `undefined reference to cuMem*`）。需在 stubs 目录补 `libcuda.so.1` 符号链接，并通过 `-DCMAKE_{EXE,SHARED}_LINKER_FLAGS="-Wl,-rpath-link,/usr/local/cuda/lib64/stubs"` 让 ld 解析该传递依赖（`-L` 对 shared lib 的 DT_NEEDED 无效）。运行时由 nvidia-container-toolkit 挂载宿主真实驱动，stub 不参与。
@@ -136,22 +135,20 @@ docker build -f Dockerfile \
 
 ```bash
 # 在仓库任意目录执行：自动构建（镜像缺失时）→ 启动 → 等待健康 → 状态汇总
-bash deploy/scripts/start.sh
+bash scripts/start.sh
 
 # 可选参数
-bash deploy/scripts/start.sh --build        # 强制重新构建镜像后启动
-bash deploy/scripts/start.sh --gpu 1        # 使用 GPU 1（默认 0）
-bash deploy/scripts/start.sh --port 9000    # 对外端口（默认 8080）
-bash deploy/scripts/start.sh --smoke        # 启动完成后自动跑一次冒烟测试
-# 环境变量等效写法：GPU_ID=1 PORT=9000 MODELS_DIR=/path/models bash deploy/scripts/start.sh
+bash scripts/start.sh --build        # 强制重新构建镜像后启动
+bash scripts/start.sh --gpu 1        # 使用 GPU 1（默认 0）
+bash scripts/start.sh --port 9000    # 对外端口（默认 8080）
+bash scripts/start.sh --smoke        # 启动完成后自动跑一次冒烟测试
+# 环境变量等效写法：GPU_ID=1 PORT=9000 MODELS_DIR=/path/models bash scripts/start.sh
 ```
 
 ### 6.2 手动步骤
 
 ```bash
-cd deploy
-
-# 默认使用 GPU 0；如需 GPU 1：GPU_ID=1
+# 在仓库根目录执行；默认使用 GPU 0，如需 GPU 1：GPU_ID=1
 docker compose up -d
 
 # 查看日志（首次加载模型会看到 LLM load 进度）
@@ -198,10 +195,10 @@ llama-server \
 curl -fsS http://127.0.0.1:8080/health        # -> {"status":"ok"}
 
 # 2) 冒烟测试（一次推理）
-bash deploy/scripts/smoke-test.sh
+bash scripts/smoke-test.sh
 
 # 3) 吞吐测试（流式，可指定 token 数）
-bash deploy/scripts/bench.sh http://127.0.0.1:8080 300
+bash scripts/bench.sh http://127.0.0.1:8080 300
 
 # 4) 直接 API 调用
 curl -s http://127.0.0.1:8080/v1/chat/completions \

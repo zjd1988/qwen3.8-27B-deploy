@@ -2,7 +2,7 @@
 # Qwen3.8-27B-UD-Q4_K_XL — Docker + GPU 部署编排
 #
 # 用法:
-#   cd deploy
+#   cd qwen3.8-27B-deploy
 #   docker compose up -d --build        # 首次构建并启动
 #   docker compose logs -f              # 查看日志
 #   curl http://<host>:8080/health      # 健康检查
@@ -21,6 +21,7 @@ services:
       dockerfile: Dockerfile
       args:
         LLAMA_CPP_COMMIT: 70aff25250075bf23b533c207b55168a4f926350   # llama.cpp commit（Dockerfile 中 git fetch 取回）
+        CUDA_ARCHS: "${CUDA_ARCHS:-70;75;80;86;89;90}"                # CUDA 架构（分号分隔；单卡环境可覆盖加速构建）
     image: qwen3.8-27b-llamacpp:latest
     container_name: qwen-server
     restart: unless-stopped
