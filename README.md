@@ -359,3 +359,25 @@ adding speculative implementation 'draft-dflash'
 - 模型：https://huggingface.co/unsloth/Qwen3.8-27B-GGUF （UD-Q4_K_XL 2026-08-19 重建版）
 - 引擎：https://github.com/ggml-org/llama.cpp （commit `70aff25250075bf23b533c207b55168a4f926350`）
 - 架构说明：Qwen3.8 混合注意力（16/64 层全注意力 + Gated DeltaNet 线性注意力）
+
+---
+
+## 12. License（许可证）
+
+本仓库只包含部署编排（`Dockerfile`、`docker-compose.yml`、`scripts/`、README），**不含模型权重**。
+权重与引擎的许可证由各上游项目单独授予，使用前请自行核对是否符合你的用途。各依赖的许可证如下：
+
+| 组件 | 角色 | 许可证 | 来源 |
+| --- | --- | --- | --- |
+| llama.cpp | 推理引擎（构建为 llama-server） | **MIT** | © 2023-2026 The ggml authors，[ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) |
+| Qwen3.8-27B | 基座模型 | **Apache-2.0** | Alibaba，[Qwen/Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) |
+| `Qwen3.8-27B-UD-Q4_K_XL.gguf` + `mmproj-F16.gguf` | 量化权重 / 多模态投影器 | **Apache-2.0** | [unsloth/Qwen3.8-27B-GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)（GGUF 内 `general.license=apache-2.0`） |
+| `Qwen3.8-27B-DFlash2-Q4_K_M.gguf` | DFlash2 草稿头（§9.1，可选） | **Apache-2.0** | Inco AI，[incoai/Qwen3.8-27B-DFlash2-GGUF](https://huggingface.co/incoai/Qwen3.8-27B-DFlash2-GGUF)（源 [z-lab/Qwen3.8-27B-DFlash2](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2)，基于 Qwen3.8-27B） |
+| `nvidia/cuda:12.6.3-cudnn-devel-ubuntu24.04` | 基础镜像 | NVIDIA CUDA 软件许可（EULA）+ Ubuntu（Canonical 及 OSS 组件） | [NVIDIA NGC](https://hub.docker.com/r/nvidia/cuda) |
+
+说明：
+
+- **Apache-2.0**（模型/权重）：允许商用、修改、分发，但须保留版权与许可声明（LLM 输出不要求，模型本身的重分发须附 LICENSE 与 NOTICE）。
+- **MIT**（llama.cpp）：宽松许可，允许商用/修改/分发，须保留版权与许可声明。
+- **基础镜像**：CUDA 组件受 NVIDIA 软件许可（EULA）约束；镜像内 Ubuntu 用户态组件遵循各自开源许可证。
+- **本仓库自身代码**暂无独立 `LICENSE` 文件；发布前建议显式声明许可证（可参照 L4 参考仓库采用 Apache-2.0），其与上游模型/引擎许可证相互独立。
