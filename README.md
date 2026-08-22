@@ -94,13 +94,18 @@ qwen3.8-27B-deploy/             # ← 本目录就是可发布的 GitHub 部署�
 │   └── bench.sh                # 流式吞吐测试
 ├── README.md                   # 本文档
 ├── .dockerignore               # 构建上下文排除
-└── .gitignore                  # 提交排除（models/、llama.cpp/、构建产物等）
-
-# 仓库之外的运行依赖（不在 git 中）：
-../models/                      # 模型权重（17.5 GiB GGUF + mmproj），运行时只读挂载
+├── .gitignore                  # 提交排除（models/、llama.cpp/、构建产物等）
+└── models/                     # 模型权重（17.5 GiB GGUF + mmproj），运行时只读挂载（.gitignore 排除）
 ```
 
-> 模型目录通过 `MODELS_DIR` 环境变量指定（默认 `../models`，即仓库上一级下的 `models/`）。
+> 模型目录通过 `MODELS_DIR` 环境变量指定（默认 `./models`，即本部署目录下的 `models/`）。
+> 模型可用脚本一键下载（ModelScope，支持断点续传，可按目标分别下载）：
+>
+> ```bash
+> bash scripts/download-models.sh            # 全部：主模型 + mmproj + DFlash2 → ./models/
+> bash scripts/download-models.sh main       # 只下主模型 + mmproj
+> bash scripts/download-models.sh dflash     # 只下 DFlash2 草稿头（§9.1，可选）
+> ```
 
 ---
 

@@ -24,7 +24,7 @@ CUDA_ARCHS="${CUDA_ARCHS:-70;75;80;86;89;90}"   # 默认多架构；单卡环境
 
 GPU_ID="${GPU_ID:-0}"
 PORT="${PORT:-8080}"
-MODELS_DIR="${MODELS_DIR:-../models}"
+MODELS_DIR="${MODELS_DIR:-${REPO_ROOT}/models}"
 DO_BUILD=0
 DO_SMOKE=0
 

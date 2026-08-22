@@ -11,7 +11,7 @@
 # 常用环境变量覆盖:
 #   GPU_ID=0|1       选卡（默认 0）
 #   PORT=8080        对外端口
-#   MODELS_DIR=路径   模型权重目录（默认 ../models，即仓库上一级下的 models/）
+#   MODELS_DIR=路径   模型权重目录（默认 ./models，即本部署目录下的 models/）
 # ==============================================================================
 
 services:
@@ -41,7 +41,7 @@ services:
 
     # 模型权重只读挂载（不打包进镜像），镜像内路径 /models
     volumes:
-      - "${MODELS_DIR:-../models}:/models:ro"
+      - "${MODELS_DIR:-./models}:/models:ro"
 
     ports:
       - "${PORT:-8080}:8080"
